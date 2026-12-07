@@ -317,28 +317,40 @@ async function extract(imgs){
   const ALT=['gemini-3.5-flash-lite','gemini-flash-latest','gemini-3.8-flash','gemini-3.5-flash','gemini-3.1-flash-lite','gemini-3-flash-preview','gemini-2.5-flash'];
   let last='';try{last=localStorage.getItem('hk_ok')||''}catch(e){}
   const order=[...new Set([last,model,...ALT].filter(Boolean))];
-  const body=JSON.stringify({contents:[{parts}],generationConfig:{responseMimeType:'application/json',temperature:0}});
+  const mkBody=(think)=>JSON.stringify({contents:[{parts}],generationConfig:Object.assign({responseMimeType:'application/json',temperature:0},think?{thinkingConfig:{thinkingBudget:0}}:{})});
   let lastErr='';
-  // 3モデルずつ同時に投げて、最初に成功した結果を使う
+  // 1回の通信は40秒で打ち切り（待ちっぱなしを防ぐ）
+  async function call(m,think){
+    const ctl=new AbortController();const tm=setTimeout(()=>ctl.abort(),40000);
+    try{
+      const url=`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`;
+      return await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:mkBody(think),signal:ctl.signal});
+    }finally{clearTimeout(tm)}
+  }
   async function one(m){
-    const url=`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`;
-    const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body});
+    let r;
+    try{r=await call(m,true);if(r.status===400)r=await call(m,false)}
+    catch(e){const x=new Error('時間切れ・通信エラー ('+m+')');x.status=0;throw x}
     if(!r.ok){const t=(await r.text()).slice(0,200);const e=new Error('Gemini エラー '+r.status+' ('+m+') '+t);e.status=r.status;throw e}
     return {m,r};
   }
   let res=null;
-  for(let i=0;i<order.length&&!res;i+=3){
+  const t0=Date.now();
+  const tick=setInterval(()=>{statusEl.dataset.sec=Math.round((Date.now()-t0)/1000);statusEl.textContent=(statusEl.dataset.base||'読み取り中…')+' '+statusEl.dataset.sec+'秒'},1000);
+  try{
+  for(let i=0;i<Math.min(order.length,6)&&!res;i+=3){
     const grp=order.slice(i,i+3);
-    statusEl.textContent='読み取り中…（'+grp.join(' / ')+'）';
+    statusEl.dataset.base='読み取り中…（'+grp.join(' / ')+'）';
     try{
       const w=await Promise.any(grp.map(one));
       res=w.r;try{localStorage.setItem('hk_ok',w.m)}catch(e){}
     }catch(agg){
       const errs=agg.errors||[agg];
       lastErr=errs.map(e=>e.message).join('\n');
-      if(errs.some(e=>e.status===401||e.status===403||e.status===400))throw new Error(lastErr);
+      if(errs.some(e=>e.status===401||e.status===403))throw new Error(lastErr);
     }
   }
+  }finally{clearInterval(tick);delete statusEl.dataset.base}
   if(!res||!res.ok)throw new Error(lastErr||'Gemini に接続できませんでした');
   const j=await res.json();
   const txt=(((j.candidates||[])[0]||{}).content||{}).parts;
