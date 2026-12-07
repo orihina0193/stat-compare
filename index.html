@@ -45,7 +45,7 @@ details summary{color:var(--sub);font-size:13px}
 <label>Gemini APIキー（この端末のブラウザにだけ保存）</label>
 <input type="password" id="key" placeholder="AIza...">
 <label style="margin-top:8px">モデル名</label>
-<input type="text" id="model" value="gemini-2.5-flash">
+<input type="text" id="model" value="gemini-flash-latest">
 </details>
 </div>
 
@@ -224,9 +224,9 @@ const PA=mkPerson('pA','1人目','1人目','right');
 const PB=mkPerson('pB','2人目','2人目','right');
 
 const keyEl=document.getElementById('key'),modelEl=document.getElementById('model');
-try{keyEl.value=localStorage.getItem('hk_key')||'';modelEl.value=localStorage.getItem('hk_model')||modelEl.value}catch(e){}
+try{keyEl.value=localStorage.getItem('hk_key')||'';modelEl.value=localStorage.getItem('hk_model3')||modelEl.value}catch(e){}
 keyEl.onchange=()=>{try{localStorage.setItem('hk_key',keyEl.value.trim())}catch(e){}};
-modelEl.onchange=()=>{try{localStorage.setItem('hk_model',modelEl.value.trim())}catch(e){}};
+modelEl.onchange=()=>{try{localStorage.setItem('hk_model3',modelEl.value.trim())}catch(e){}};
 
 const PROMPT=`これはスマホゲームの「ステータス比較」画面のスクリーンショットです（複数枚の場合は上から順に続くスクロール画像で、重複する行があります）。
 表の各行から「ステータス名」「自軍の数値」「相手の数値」を読み取ってください。
@@ -237,7 +237,7 @@ const PROMPT=`これはスマホゲームの「ステータス比較」画面の
 - 出力はJSONのみ: {"rows":[{"name":"部隊ATK","self":6295.81,"opp":9892.5}]}`;
 
 async function extract(imgs){
-  const key=keyEl.value.trim(),model=modelEl.value.trim()||'gemini-2.5-flash';
+  const key=keyEl.value.trim(),model=modelEl.value.trim()||"gemini-flash-latest";
   if(!key)throw new Error('設定でGemini APIキーを入れてください');
   const parts=[{text:PROMPT}];
   imgs.forEach(d=>parts.push({inline_data:{mime_type:'image/jpeg',data:d.split(',')[1]}}));
