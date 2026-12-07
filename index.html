@@ -156,7 +156,10 @@ function mkPerson(id,label,defName,defSide){
   <label style="margin-top:8px">ステ比の画像（複数枚OK・スクロールした分も全部）</label>
   <input type="file" class="fi" accept="image/*" multiple>
   <div class="thumbs"></div>
-  <label>この人はどっち側？</label>
+  <label style="margin-top:8px">または 読み取り結果（ChatGPTなどのJSON）を貼る</label>
+  <textarea class="pj" rows="3" placeholder='{"rows":[...]}' style="width:100%;padding:9px;border-radius:8px;border:1px solid var(--line);background:#111318;color:var(--tx);font-size:14px"></textarea>
+  <button type="button" class="pb" style="margin-top:6px;padding:8px 12px;font-size:14px">クリップボードから貼る</button>
+  <label style="margin-top:8px">この人はどっち側？</label>
   <div class="side"><label><input type="radio" name="s${id}" value="left" ${defSide==='left'?'checked':''}> 左（自軍）</label>
   <label><input type="radio" name="s${id}" value="right" ${defSide==='right'?'checked':''}> 右（相手）</label></div>`;
   const key=id==='pA'?'A':'B';
@@ -174,8 +177,32 @@ function mkPerson(id,label,defName,defSide){
     for(const f of e.target.files){state[key].imgs.push(await shrink(f))}
     e.target.value='';draw();
   };
-  return {get name(){return el.querySelector('.nm').value.trim()||defName},get side(){return el.querySelector('input[type=radio]:checked').value}};
+  bindPaste(el);
+  return {get json(){return el.querySelector('.pj').value.trim()},get name(){return el.querySelector('.nm').value.trim()||defName},get side(){return el.querySelector('input[type=radio]:checked').value}};
 }
+function bindPaste(el){
+  el.querySelector('.pb').onclick=async()=>{
+    try{el.querySelector('.pj').value=await navigator.clipboard.readText()}catch(e){statusEl.textContent='貼り付けできませんでした。欄を長押しして貼ってください'}
+  };
+}
+function parsePaste(t){
+  const m=t.match(/\{[\s\S]*\}/);
+  if(!m)throw new Error('貼り付けた内容にJSONが見つかりません');
+  let data;try{data=JSON.parse(m[0])}catch(e){throw new Error('貼り付けたJSONが読めません（途中で切れていないか確認）')}
+  return rowsToSides(data);
+}
+function rowsToSides(data){
+  const self={},opp={};
+  (data.rows||[]).forEach(r=>{
+    const n=normName(r.name);if(!n)return;
+    const s=toNum(r.self),o=toNum(r.opp);
+    if(s!=null&&!(n in self))self[n]=s;
+    if(o!=null&&!(n in opp))opp[n]=o;
+  });
+  return {self,opp};
+}
+function getResult(imgs,json){return json?Promise.resolve(parsePaste(json)):extract(imgs)}
+const statusEl=document.getElementById('status');
 function shrink(file){
   return new Promise(res=>{
     const r=new FileReader();
@@ -194,7 +221,10 @@ function mkSingle(){
   <label>画像（複数枚OK・スクロールした分も全部）</label>
   <input type="file" class="fi" accept="image/*" multiple>
   <div class="thumbs"></div>
-  <label>左の人の名前（自軍）</label><input type="text" class="nl" value="左の人">
+  <label style="margin-top:8px">または 読み取り結果（ChatGPTなどのJSON）を貼る</label>
+  <textarea class="pj" rows="3" placeholder='{"rows":[...]}' style="width:100%;padding:9px;border-radius:8px;border:1px solid var(--line);background:#111318;color:var(--tx);font-size:14px"></textarea>
+  <button type="button" class="pb" style="margin-top:6px;padding:8px 12px;font-size:14px">クリップボードから貼る</button>
+  <label style="margin-top:8px">左の人の名前（自軍）</label><input type="text" class="nl" value="左の人">
   <label style="margin-top:8px">右の人の名前（相手）</label><input type="text" class="nr" value="右の人">`;
   const th=el.querySelector('.thumbs');
   function draw(){
@@ -210,7 +240,8 @@ function mkSingle(){
     for(const f of e.target.files){state.S.imgs.push(await shrink(f))}
     e.target.value='';draw();
   };
-  return {get left(){return el.querySelector('.nl').value.trim()||'左の人'},get right(){return el.querySelector('.nr').value.trim()||'右の人'}};
+  bindPaste(el);
+  return {get json(){return el.querySelector('.pj').value.trim()},get left(){return el.querySelector('.nl').value.trim()||'左の人'},get right(){return el.querySelector('.nr').value.trim()||'右の人'}};
 }
 const PS=mkSingle();
 function mode(){return document.querySelector('input[name=mode]:checked').value}
@@ -241,19 +272,20 @@ async function extract(imgs){
   if(!key)throw new Error('設定でGemini APIキーを入れてください');
   const parts=[{text:PROMPT}];
   imgs.forEach(d=>parts.push({inline_data:{mime_type:'image/jpeg',data:d.split(',')[1]}}));
-  const first=model;
-  const models=[first,...['gemini-3.5-flash-lite','gemini-3.8-flash'].filter(m=>m!==first)];
+  const ALT=['gemini-flash-latest','gemini-3.8-flash','gemini-3.7-flash','gemini-3.6-flash','gemini-3.5-flash','gemini-3.5-flash-lite','gemini-3.1-flash-lite','gemini-3-flash-preview','gemini-2.5-flash'];
+  const models=[model,...ALT.filter(m=>m!==model)];
   const body=JSON.stringify({contents:[{parts}],generationConfig:{responseMimeType:'application/json',temperature:0}});
   let res,lastErr='';
   outer:for(const m of models){
-    for(let t=0;t<3;t++){
+    for(let t=0;t<2;t++){
+      statusEl.textContent='読み取り中…（'+m+'）';
       const url=`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent`;
-      res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body});
+      try{res=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body})}catch(e){lastErr='通信エラー: '+e.message;await new Promise(r=>setTimeout(r,1500));continue}
       if(res.ok)break outer;
       lastErr='Gemini エラー '+res.status+' ('+m+') '+(await res.text()).slice(0,200);
-      if(res.status!==503&&res.status!==429&&res.status!==500){if(res.status===404)break;throw new Error(lastErr)}
-      statusEl.textContent='混み合っています。やり直し中…（'+m+' '+(t+1)+'回目）';
-      await new Promise(r=>setTimeout(r,3000*(t+1)));
+      if(res.status===401||res.status===403||res.status===400)throw new Error(lastErr);
+      if(res.status===404)break;
+      await new Promise(r=>setTimeout(r,1500));
     }
   }
   if(!res||!res.ok)throw new Error(lastErr||'Gemini に接続できませんでした');
@@ -271,19 +303,18 @@ async function extract(imgs){
   return {self,opp};
 }
 
-const statusEl=document.getElementById('status');
 document.getElementById('go').onclick=async()=>{
   const btn=document.getElementById('go');
   const one=mode()==='one';
-  if(one?!state.S.imgs.length:(!state.A.imgs.length||!state.B.imgs.length)){statusEl.textContent=one?'画像を入れてください':'1人目・2人目どちらも画像を入れてください';return}
+  if(one?!(state.S.imgs.length||PS.json):!((state.A.imgs.length||PA.json)&&(state.B.imgs.length||PB.json))){statusEl.textContent=one?'画像を入れるか、読み取り結果を貼ってください':'1人目・2人目どちらも画像を入れるか、読み取り結果を貼ってください';return}
   btn.disabled=true;statusEl.textContent='画像を読み取り中…（数十秒かかります）';
   try{
     let nA,nB,A,B;
     if(one){
-      const r=await extract(state.S.imgs);
+      const r=await getResult(state.S.imgs,PS.json);
       nA=PS.left;nB=PS.right;A=r.self;B=r.opp;
     }else{
-      const [ra,rb]=await Promise.all([extract(state.A.imgs),extract(state.B.imgs)]);
+      const [ra,rb]=await Promise.all([getResult(state.A.imgs,PA.json),getResult(state.B.imgs,PB.json)]);
       nA=PA.name;nB=PB.name;
       A=PA.side==='left'?ra.self:ra.opp;
       B=PB.side==='left'?rb.self:rb.opp;
