@@ -140,53 +140,62 @@ function label(r,nA,nB){
   if(r<=1/1.3)return nB+'が圧倒';if(r<=1/1.1)return nB+'がやや上';
   return '互角';
 }
+function traitsOf(A,B,rev){
+  // rev=false: Aの強み / rev=true: Bの強み（倍率が1.1以上の項目）
+  const g=m=>rev?1/m:m;
+  const out={stat:{},dmg:[],def:[]};
+  ['部隊','ファイター','シューター','ライダー'].forEach(u=>{
+    const ks=[];
+    ['ATK','DEF','HP'].forEach(k=>{
+      const a=A[u+k],b=B[u+k];
+      if(a>0&&b>0&&g(a/b)>=1.1)ks.push(k);
+    });
+    if(ks.length)out.stat[u]=ks;
+    const d=dmgRatio(A,B,u);if(d&&g(d)>=1.1)out.dmg.push(u);
+    const f=defRatio(A,B,u);if(f&&g(f)>=1.1)out.def.push(u);
+  });
+  // 基礎ステでリードしている項目数
+  let base=0;
+  ['ファイター','ライダー','シューター','改造車'].forEach(u=>['ATK','HP'].forEach(k=>{
+    const a=A[u+'の基礎'+k],b=B[u+'の基礎'+k];
+    if(a!=null&&b!=null&&(rev?b-a:a-b)>0.01)base++;
+  }));
+  out.base=base;
+  return out;
+}
+function describe(t){
+  const parts=[];let atk=0,def=0;
+  // ステ：全部高い兵種はまとめて「ステ全般」、そうでなければ種類を並べる
+  const full=[],partial=[];
+  Object.keys(t.stat).forEach(u=>{
+    const ks=t.stat[u];
+    if(ks.length===3)full.push(u);else partial.push(u+ks.join('・'));
+    if(ks.includes('ATK'))atk++;if(ks.includes('DEF')||ks.includes('HP'))def++;
+  });
+  if(full.length)parts.push(full.join('・')+'のステ全般');
+  partial.forEach(p=>parts.push(p));
+  if(t.dmg.length){parts.push(t.dmg.join('・')+'の与ダメUP');atk+=t.dmg.length}
+  if(t.def.length){parts.push(t.def.join('・')+'の被ダメ軽減');def+=t.def.length}
+  if(t.base>=3)parts.push('基礎ステ高め');
+  return {parts:parts.slice(0,4),atk,def};
+}
 function summarize(nA,nB,A,B,rows){
   const lines=[];
   const tA=typeOf(A),tB=typeOf(B);
-  if(tA&&tB)lines.push({t:'タイプ',x:`${nA}は${tA}、${nB}は${tB}。`});
-  // 兵種ごとの強さ表
-  const bd=(u,k)=>{const a=A[u+'の基礎'+k],b=B[u+'の基礎'+k];return a==null||b==null?null:a-b};
-  const table=UNITS.map(u=>({u,st:statRatio(A,B,u),dm:dmgRatio(A,B,u),df:defRatio(A,B,u),ba:bd(u,'ATK'),bh:bd(u,'HP')}))
-    .filter(r=>r.st!=null||r.dm!=null||r.df!=null||r.ba!=null||r.bh!=null);
-  // 総合（改造車は火力に数えない）
-  const all=table.filter(r=>r.u!=='改造車').flatMap(r=>[r.st,r.dm,r.df]).filter(x=>x!=null);
+  // 総合
+  const all=['部隊','ファイター','シューター','ライダー'].flatMap(u=>[statRatio(A,B,u),dmgRatio(A,B,u),defRatio(A,B,u)]).filter(x=>x!=null);
   const R=geo(all);
-  if(R!=null)lines.push({t:'総合',x:`${label(R,nA,nB)}（強さ指数 ${nA}÷${nB} ＝ ${R.toFixed(2)}倍）`});
-  const leadA=[],leadB=[];
-  table.filter(r=>r.u!=='改造車'&&r.u!=='部隊').forEach(r=>{
-    const g=geo([r.st,r.dm,r.df].filter(x=>x!=null));
-    if(g>=1.1)leadA.push(r.u);else if(g<=1/1.1)leadB.push(r.u);
+  if(R!=null)lines.push({t:'総合',x:`${label(R,nA,nB)}（${nA}は${nB}の${R.toFixed(2)}倍）`});
+  [[nA,A,B,false,tA],[nB,B,A,true,tB]].forEach(([n,X,Y,rev,tp])=>{
+    // 自分(X)の強みを出す：traitsOf は常に「第1引数が強い側」の見方で計算
+    const t=rev?traitsOf(B,A,false):traitsOf(A,B,false);
+    const d=describe(t);
+    let role=d.atk>d.def?'アタッカー寄り':(d.def>d.atk?'耐久寄り':'バランス型');
+    if(tp&&/特化/.test(tp))role='アタッカー寄り';
+    const tm=tp&&tp.match(/^(.+?)(特化|寄り)/);const tag=tm?`${tm[1]}${tm[2]}・${role}`:role;
+    lines.push({t:n,x:(d.parts.length?d.parts.join('、')+'が強み。':'目立って高い項目はなし。')+`（${tag}）`});
   });
-  if(leadA.length)lines.push({t:`${nA}が上の兵種`,x:leadA.join('、')});
-  if(leadB.length)lines.push({t:`${nB}が上の兵種`,x:leadB.join('、')});
-  // 基礎ステアップ（重みは不明なので倍率にせず、差のptをそのまま出す）
-  const baseA=[],baseB=[];
-  table.forEach(r=>[['ATK',r.ba],['HP',r.bh]].forEach(([k,d])=>{
-    if(d==null||Math.abs(d)<0.01)return;
-    const txt=`${r.u}${k}（${fmt(d>0?A[r.u+'の基礎'+k]:B[r.u+'の基礎'+k])} 対 ${fmt(d>0?B[r.u+'の基礎'+k]:A[r.u+'の基礎'+k])}）`;
-    (d>0?baseA:baseB).push({d:Math.abs(d),txt});
-  }));
-  baseA.sort((x,y)=>y.d-x.d);baseB.sort((x,y)=>y.d-x.d);
-  if(baseA.length)lines.push({t:`基礎ステは${nA}が上`,x:baseA.map(x=>x.txt).join('、')});
-  if(baseB.length)lines.push({t:`基礎ステは${nB}が上`,x:baseB.map(x=>x.txt).join('、')});
-  // 強み（改造車は除く。ダメージ系は倍率で比べる）
-  const cand=[];
-  UNITS.filter(u=>u!=='改造車').forEach(u=>{
-    ['ATK','DEF','HP'].forEach(k=>{
-      const a=A[u+k],b=B[u+k];
-      if(a>0&&b>0)cand.push({m:a/b,txt:r=>`${u}${k}（${fmt(r?b:a)} 対 ${fmt(r?a:b)}）`});
-    });
-    const d=dmgRatio(A,B,u);
-    if(d)cand.push({m:d,txt:r=>`${u}の与ダメージ（${fmt(r?B[u+'ダメージアップ']:A[u+'ダメージアップ'])} 対 ${fmt(r?A[u+'ダメージアップ']:B[u+'ダメージアップ'])}）`});
-    const f=defRatio(A,B,u);
-    if(f)cand.push({m:f,txt:r=>`${u}の被ダメージ軽減（${fmt(r?B[u+'被ダメージダウン']:A[u+'被ダメージダウン'])} 対 ${fmt(r?A[u+'被ダメージダウン']:B[u+'被ダメージダウン'])}）`});
-  });
-  const top=(rev)=>cand.map(c=>({m:rev?1/c.m:c.m,txt:c.txt(rev)})).filter(c=>c.m>=1.1).sort((x,y)=>y.m-x.m).slice(0,3)
-    .map(c=>`${c.txt}`.replace(/（/,`（×${c.m.toFixed(2)}、`));
-  const sA=top(false),sB=top(true);
-  if(sA.length)lines.push({t:`${nA}の強み`,x:sA.join('、')});
-  if(sB.length)lines.push({t:`${nB}の強み`,x:sB.join('、')});
-  return {lines,table};
+  return {lines};
 }
 
 // ===== 画面 =====
@@ -409,55 +418,46 @@ async function decodeShare(t){
 }
 let lastData=null;
 let lastText='',lastHtml='';
-function rcell(r){
-  if(r==null)return {t:'－',c:''};
-  return {t:'×'+r.toFixed(2),c:r>=1.05?'a':(r<=1/1.05?'b':'')};
+function diffOf(r){
+  if(r.a==null||r.b==null)return null;
+  return Math.round((r.a-r.b)*100)/100;
 }
-function pcell(d){
-  if(d==null)return {t:'－',c:''};
-  if(Math.abs(d)<0.01)return {t:'同じ',c:''};
-  return {t:(d>0?'+':'')+(Math.round(d*100)/100)+'pt',c:d>0?'a':'b'};
+function diffText(d){
+  if(d==null)return '－';
+  if(Math.abs(d)<1e-9)return '±0';
+  return (d>0?'+':'')+d+'%';
 }
 function render(nA,nB,A,B){
   lastData={a:nA,b:nB,A,B};
   const rows=buildRows(A,B);
-  const {lines:sum,table}=summarize(nA,nB,A,B,rows);
+  const {lines:sum}=summarize(nA,nB,A,B,rows);
   let h=`<div class="card sum"><h2>総評</h2>`;
   sum.forEach(l=>{h+=`<p><span class="t">${esc(l.t)}</span>：${esc(l.x)}</p>`});
-  h+=`<h2 style="margin-top:12px">兵種ごとの強さ（${esc(nA)}÷${esc(nB)}）</h2>
-  <table><tr><th>兵種</th><th>ステ</th><th>与ダメ</th><th>被ダメ軽減</th><th>基礎ATK</th><th>基礎HP</th></tr>`;
-  table.forEach(r=>{
-    const s1=rcell(r.st),s2=rcell(r.dm),s3=rcell(r.df),p1=pcell(r.ba),p2=pcell(r.bh);
-    h+=`<tr><td>${esc(r.u)}</td><td class="r${s1.c}">${s1.t}</td><td class="r${s2.c}">${s2.t}</td><td class="r${s3.c}">${s3.t}</td><td class="r${p1.c}">${p1.t}</td><td class="r${p2.c}">${p2.t}</td></tr>`;
-  });
-  h+=`</table><p class="note"><span style="color:var(--a)">橙＝${esc(nA)}が上</span>　<span style="color:var(--b)">青＝${esc(nB)}が上</span>　ステ・与ダメ・被ダメ軽減は倍率（×1.00が互角、被ダメ軽減は大きいほど${esc(nA)}が受けるダメージが少ない）。基礎ATK/HPは${esc(nA)}−${esc(nB)}の差。</p></div>
-  <div class="card"><h2>比較表</h2><table><tr><th>項目</th><th class="ca">${esc(nA)}</th><th class="cb">${esc(nB)}</th></tr>`;
+  h+=`</div><div class="card"><h2>比較表</h2><table><tr><th>項目</th><th class="ca">${esc(nA)}</th><th class="cb">${esc(nB)}</th><th>差（${esc(nA)}−${esc(nB)}）</th></tr>`;
   let cur='';
   rows.forEach(r=>{
-    if(r.group!==cur){cur=r.group;h+=`<tr class="grp"><td colspan="3">${esc(GROUPS.find(g=>g.id===cur).name)}</td></tr>`}
-    const w=winner(r);
-    h+=`<tr><td>${esc(r.name)}</td><td class="${w==='a'?'win':''}">${fmt(r.a)}</td><td class="${w==='b'?'win':''}">${fmt(r.b)}</td></tr>`;
+    if(r.group!==cur){cur=r.group;h+=`<tr class="grp"><td colspan="4">${esc(GROUPS.find(g=>g.id===cur).name)}</td></tr>`}
+    const w=winner(r),d=diffOf(r);
+    h+=`<tr><td>${esc(r.name)}</td><td class="${w==='a'?'win':''}">${fmt(r.a)}</td><td class="${w==='b'?'win':''}">${fmt(r.b)}</td><td class="${d==null||d===0?'':(d>0?'ra':'rb')}">${diffText(d)}</td></tr>`;
   });
-  h+=`</table><p class="note">緑＝その項目で高い方</p></div>
+  h+=`</table><p class="note">差は ${esc(nB)} を基準にした実数（${esc(nA)}−${esc(nB)}）。橙＝${esc(nA)}が上、青＝${esc(nB)}が上。緑＝その項目で高い方。</p></div>
   <div class="card"><button id="copy" class="main">メール用にコピー</button><button id="share" class="main" style="margin-top:8px;background:#4aa8f0;color:#05233b">結果のURLをコピー（友達に見せる）</button><div id="cmsg" class="note"></div></div>`;
   document.getElementById('result').innerHTML=h;
 
-  const tx=(r)=>{const x=rcell(r);return x.t};
   // メール用（HTML）
-  let eh=`<div style="font-family:sans-serif;font-size:14px"><h3>${esc(nA)} vs ${esc(nB)} ステータス比較</h3><h4>総評</h4>`;
-  sum.forEach(l=>{eh+=`<p style="margin:4px 0"><b>${esc(l.t)}</b>：${esc(l.x)}</p>`});
-  eh+=`<h4>兵種ごとの強さ（${esc(nA)}÷${esc(nB)}）</h4><table style="border-collapse:collapse" cellpadding="5"><tr style="background:#eee"><th style="border:1px solid #ccc">兵種</th><th style="border:1px solid #ccc">ステータス</th><th style="border:1px solid #ccc">与ダメージ</th><th style="border:1px solid #ccc">被ダメ軽減</th><th style="border:1px solid #ccc">基礎ATK</th><th style="border:1px solid #ccc">基礎HP</th></tr>`;
-  table.forEach(r=>{eh+=`<tr><td style="border:1px solid #ccc">${esc(r.u)}</td><td style="border:1px solid #ccc;text-align:right">${tx(r.st)}</td><td style="border:1px solid #ccc;text-align:right">${tx(r.dm)}</td><td style="border:1px solid #ccc;text-align:right">${tx(r.df)}</td><td style="border:1px solid #ccc;text-align:right">${pcell(r.ba).t}</td><td style="border:1px solid #ccc;text-align:right">${pcell(r.bh).t}</td></tr>`});
-  eh+=`</table><h4>比較表</h4><table style="border-collapse:collapse;margin-top:6px" cellpadding="5"><tr style="background:#eee"><th align="left" style="border:1px solid #ccc">項目</th><th style="border:1px solid #ccc">${esc(nA)}</th><th style="border:1px solid #ccc">${esc(nB)}</th></tr>`;
+  const bd='border:1px solid #ccc;';
+  let eh=`<div style="font-family:sans-serif;font-size:14px"><h3>${esc(nA)} vs ${esc(nB)} ステータス比較</h3><h4>特徴まとめ</h4>`;
+  sum.forEach(l=>{eh+=`<p style="margin:4px 0">・<b>${esc(l.t)}</b>：${esc(l.x)}</p>`});
+  eh+=`<h4>比較表</h4><table style="border-collapse:collapse" cellpadding="5"><tr style="background:#eee"><th align="left" style="${bd}">項目</th><th style="${bd}">${esc(nA)}</th><th style="${bd}">${esc(nB)}</th><th style="${bd}">差（${esc(nA)}−${esc(nB)}）</th></tr>`;
   cur='';
   rows.forEach(r=>{
-    if(r.group!==cur){cur=r.group;eh+=`<tr style="background:#f4f4f4"><td colspan="3" style="border:1px solid #ccc"><b>${esc(GROUPS.find(g=>g.id===cur).name)}</b></td></tr>`}
-    const w=winner(r),st='border:1px solid #ccc;text-align:right;',wb='background:#d9f2e0;font-weight:bold;';
-    eh+=`<tr><td style="border:1px solid #ccc">${esc(r.name)}</td><td style="${st}${w==='a'?wb:''}">${fmt(r.a)}</td><td style="${st}${w==='b'?wb:''}">${fmt(r.b)}</td></tr>`;
+    if(r.group!==cur){cur=r.group;eh+=`<tr style="background:#f4f4f4"><td colspan="4" style="${bd}"><b>${esc(GROUPS.find(g=>g.id===cur).name)}</b></td></tr>`}
+    const w=winner(r),st=bd+'text-align:right;',wb='background:#d9f2e0;font-weight:bold;',d=diffOf(r);
+    eh+=`<tr><td style="${bd}">${esc(r.name)}</td><td style="${st}${w==='a'?wb:''}">${fmt(r.a)}</td><td style="${st}${w==='b'?wb:''}">${fmt(r.b)}</td><td style="${st}">${diffText(d)}</td></tr>`;
   });
-  eh+=`</table><p style="font-size:12px;color:#666">緑＝その項目で高い方</p></div>`;
+  eh+=`</table><p style="font-size:12px;color:#666">差は ${esc(nB)} を基準にした実数。緑＝その項目で高い方</p></div>`;
   lastHtml=eh;
-  lastText=`${nA} vs ${nB} ステータス比較\n\n【総評】\n`+sum.map(l=>`・${l.t}：${l.x}`).join('\n')+`\n\n【兵種ごとの強さ（${nA}÷${nB}）】\n`+table.map(r=>`${r.u}：ステ${tx(r.st)} 与ダメ${tx(r.dm)} 被ダメ軽減${tx(r.df)} 基礎ATK${pcell(r.ba).t} 基礎HP${pcell(r.bh).t}`).join('\n')+`\n\n【比較表】\n項目 / ${nA} / ${nB}\n`+rows.map(r=>`${r.name} / ${fmt(r.a)} / ${fmt(r.b)}`).join('\n');
+  lastText=`${nA} vs ${nB} ステータス比較\n\n【特徴まとめ】\n`+sum.map(l=>`・${l.t}：${l.x}`).join('\n')+`\n\n【比較表】（差＝${nA}−${nB}）\n`+rows.map(r=>`${r.name}　${fmt(r.a)} / ${fmt(r.b)}（差 ${diffText(diffOf(r))}）`).join('\n');
   document.getElementById('copy').onclick=async()=>{
     const m=document.getElementById('cmsg');
     try{
